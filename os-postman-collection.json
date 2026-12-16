@@ -1238,6 +1238,43 @@
 				}
 			},
 			"response": []
+		},
+		{
+			"name": "5-Lab search with the Querqy rewriter",
+			"protocolProfileBehavior": {
+				"disableBodyPruning": true
+			},
+			"request": {
+				"method": "GET",
+				"header": [
+					{
+						"key": "Content-Type",
+						"name": "Content-Type",
+						"type": "text",
+						"value": "application/json"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n  \"query\": {\n    \"querqy\": {\n      \"matching_query\": {\n        \"query\": \"action\"\n      },\n      \"query_fields\": [\"title\", \"overview\"],\n      \"rewriters\": [\"common_rules\"]\n    }\n  }\n}",
+					"options": {
+						"raw": {
+							"language": "json"
+						}
+					}
+				},
+				"url": {
+					"raw": "{{os_host}}/tmdb/_search",
+					"host": [
+						"{{os_host}}"
+					],
+					"path": [
+						"tmdb",
+						"_search"
+					]
+				}
+			},
+			"response": []
 		}
 	],
 	"protocolProfileBehavior": {}
