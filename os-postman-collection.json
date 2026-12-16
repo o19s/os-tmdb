@@ -1230,6 +1230,7 @@
 						"{{os_host}}"
 					],
 					"path": [
+						"_plugins",
 						"_querqy",
 						"rewriter",
 						"common_rules"
