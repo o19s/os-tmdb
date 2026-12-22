@@ -1,6 +1,6 @@
 # Reranking Experiment
 
-This guide follows the notebook `reranking_search_experiment.ipynb`. Each step shows the request as you would run it in OpenSearch Dashboards Dev Tools.
+Run each request below in OpenSearch Dashboards Dev Tools.
 
 ## Learning objective
 
@@ -8,9 +8,10 @@ Rerank keyword, vector and hybrid results with a cross-encoder, and compare the 
 
 ## Prerequisites
 
-- The vector search experiment (`vector_search_experiment.md`) is done. This experiment uses its model, `tmdb_vector` index and `tmdb-neural` pipeline.
-- The hybrid search experiment (`hybrid_search_experiment.md`) is done. This experiment uses its `tmdb-hybrid` pipeline.
-- OpenSearch Dashboards Dev Tools is open at http://localhost:5601/app/dev_tools#/console. To use the notebook instead, install `opensearch-py`.
+- The cluster from the main README is running (`docker compose up`) and the `tmdb` index is loaded (`./index.sh`).
+- OpenSearch Dashboards Dev Tools is open at http://localhost:5601/app/dev_tools#/console.
+- Python with `opensearch-py` installed (`pip install opensearch-py`), to run `setup.py`.
+- The vector and hybrid search experiments are recommended first. This experiment reranks their results.
 
 ## Concepts
 
@@ -20,98 +21,32 @@ Rerank keyword, vector and hybrid results with a cross-encoder, and compare the 
 
 ---
 
-## Part 1: Setup
+## Setup
 
-### Step 1: Register and deploy the cross-encoder
-
-Run this only once: running it again deploys another copy and uses up memory.
+From the search experiments folder, run:
 
 ```
-POST _plugins/_ml/models/_register?deploy=true
-{
-  "name": "huggingface/cross-encoders/ms-marco-MiniLM-L-6-v2",
-  "version": "1.0.2",
-  "model_format": "TORCH_SCRIPT"
-}
+python setup.py rerank
 ```
 
-The response contains a `task_id`. Check the task until `state` is `COMPLETED`:
+It sets up everything for vector and hybrid search (if it isn't already there), plus:
+
+- the ms-marco-MiniLM-L-6-v2 cross-encoder, registered and deployed
+- the `tmdb-rerank` search pipeline
+
+---
+
+## Part 1: Look at the rerank search pipeline
 
 ```
-GET _plugins/_ml/tasks/<task_id>
+GET _search/pipeline/tmdb-rerank
 ```
 
-### Step 2: Find the model IDs
-
-This experiment needs two model IDs: the cross-encoder and the vector model.
-
-```
-POST _plugins/_ml/models/_search
-{
-  "query": {
-    "bool": {
-      "must": [
-        { "term": { "model_state": "DEPLOYED" } },
-        { "term": { "name.keyword": "huggingface/cross-encoders/ms-marco-MiniLM-L-6-v2" } }
-      ],
-      "must_not": { "exists": { "field": "chunk_number" } }
-    }
-  }
-}
-```
-
-```
-POST _plugins/_ml/models/_search
-{
-  "query": {
-    "bool": {
-      "must": [
-        { "term": { "model_state": "DEPLOYED" } },
-        { "term": { "name.keyword": "huggingface/sentence-transformers/all-MiniLM-L6-v2" } }
-      ],
-      "must_not": { "exists": { "field": "chunk_number" } }
-    }
-  }
-}
-```
-
-Each model ID is the `_id` of the hit. Use them for `<rerank_model_id>` and `<vector_model_id>` below. If a search returns no hits, the model is still deploying. Wait and try again.
-
-### Step 3: Create the rerank search pipeline
-
-As in the hybrid search experiment, reranking needs a search pipeline. This one works for keyword, vector and hybrid queries:
+As in the hybrid search experiment, reranking uses a search pipeline. This one works for keyword, vector and hybrid queries:
 
 - `request_processors` fills in the vector model ID (used by vector and hybrid).
 - `phase_results_processors` blends keyword and vector scores (used by hybrid only).
 - `response_processors` reranks the results with the cross-encoder.
-
-```
-PUT _search/pipeline/tmdb-rerank
-{
-  "request_processors": [
-    { "neural_query_enricher": { "default_model_id": "<vector_model_id>" } }
-  ],
-  "phase_results_processors": [
-    {
-      "normalization-processor": {
-        "normalization": { "technique": "min_max" },
-        "combination": {
-          "technique": "arithmetic_mean",
-          "parameters": { "weights": [0.3, 0.7] }
-        }
-      }
-    }
-  ],
-  "response_processors": [
-    {
-      "rerank": {
-        "ml_opensearch": { "model_id": "<rerank_model_id>" },
-        "context": { "document_fields": ["title", "overview"] }
-      }
-    }
-  ]
-}
-```
 
 ---
 
@@ -226,6 +161,22 @@ GET tmdb_vector/_search?search_pipeline=tmdb-rerank
 ---
 
 ## Clean up
+
+Find the cross-encoder's model ID (the `_id` of the hit):
+
+```
+POST _plugins/_ml/models/_search
+{
+  "query": {
+    "bool": {
+      "must": [{ "term": { "name.keyword": "huggingface/cross-encoders/ms-marco-MiniLM-L-6-v2" } }],
+      "must_not": { "exists": { "field": "chunk_number" } }
+    }
+  }
+}
+```
+
+Then remove what this experiment created:
 
 ```
 DELETE _search/pipeline/tmdb-rerank

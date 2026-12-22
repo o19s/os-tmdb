@@ -1,6 +1,6 @@
 # Neural Sparse Search Experiment
 
-This guide follows the notebook `neural_sparse_search.ipynb`. Each step shows the request as you would run it in OpenSearch Dashboards Dev Tools.
+Run each request below in OpenSearch Dashboards Dev Tools.
 
 ## Learning objective
 
@@ -9,8 +9,8 @@ Inspect how a sparse model expands text with related words, and compare its resu
 ## Prerequisites
 
 - The cluster from the main README is running (`docker compose up`) and the `tmdb` index is loaded (`./index.sh`).
-- The ML cluster settings from Part 1, Step 1 of the vector search experiment (`vector_search_experiment.md`) are applied.
-- OpenSearch Dashboards Dev Tools is open at http://localhost:5601/app/dev_tools#/console. To use the notebook instead, install `opensearch-py`.
+- OpenSearch Dashboards Dev Tools is open at http://localhost:5601/app/dev_tools#/console.
+- Python with `opensearch-py` installed (`pip install opensearch-py`), to run `setup.py`.
 - The OpenSearch container can reach the internet. The model is downloaded from `artifacts.opensearch.org` the first time.
 
 ## Concepts
@@ -20,30 +20,31 @@ Inspect how a sparse model expands text with related words, and compare its resu
 
 ---
 
-## Part 1: Setup
+## Setup
 
-The steps are the same as for vector search: register a model, create an ingest pipeline and a new index, then reindex.
-
-### Step 1: Register and deploy the sparse model
-
-Run this only once: running it again deploys another copy and uses up memory.
+From the search experiments folder, run:
 
 ```
-POST _plugins/_ml/models/_register?deploy=true
-{
-  "name": "amazon/neural-sparse/opensearch-neural-sparse-encoding-v1",
-  "version": "1.0.1",
-  "model_format": "TORCH_SCRIPT"
-}
+python setup.py sparse
 ```
 
-The response contains a `task_id`. Check the task until `state` is `COMPLETED`:
+The sparse model is large, so this takes longer than the vector setup. It creates:
+
+- the ML cluster settings that let models run on this single node
+- the neural-sparse-encoding-v1 model, registered and deployed
+- the `tmdb-sparse` ingest pipeline (joins title and overview, then expands them into weighted words)
+- the `tmdb_sparse` index, with every movie from `tmdb` copied in and expanded
+
+Check that every movie was copied. Both counts should match:
 
 ```
-GET _plugins/_ml/tasks/<task_id>
+GET tmdb/_count
+GET tmdb_sparse/_count
 ```
 
-### Step 2: Find the model ID
+### Find the model ID
+
+The demos below need the sparse model's ID:
 
 ```
 POST _plugins/_ml/models/_search
@@ -60,78 +61,11 @@ POST _plugins/_ml/models/_search
 }
 ```
 
-The model ID is the `_id` of the hit. Wherever `<sparse_model_id>` appears below, use yours. If there are no hits, the model is still deploying. Wait and try again.
-
-### Step 3: Create the ingest pipeline
-
-```
-PUT _ingest/pipeline/tmdb-sparse
-{
-  "processors": [
-    { "set": { "field": "embedding_text", "value": "{{title}}. {{overview}}" } },
-    {
-      "sparse_encoding": {
-        "model_id": "<sparse_model_id>",
-        "field_map": { "embedding_text": "sparse_embedding" }
-      }
-    }
-  ]
-}
-```
-
-### Step 4: Create the `tmdb_sparse` index
-
-```
-PUT tmdb_sparse
-{
-  "settings": {
-    "index": {
-      "default_pipeline": "tmdb-sparse",
-      "number_of_shards": 1,
-      "number_of_replicas": 0
-    }
-  },
-  "mappings": {
-    "properties": {
-      "title":            { "type": "text", "analyzer": "english" },
-      "overview":         { "type": "text", "analyzer": "english" },
-      "sparse_embedding": { "type": "rank_features" }
-    }
-  }
-}
-```
-
-### Step 5: Reindex the movies into `tmdb_sparse`
-
-The sparse model is bigger, so this reindex takes longer than the vector one.
-
-```
-POST _reindex?wait_for_completion=false
-{
-  "source": { "index": "tmdb", "size": 50 },
-  "dest":   { "index": "tmdb_sparse" }
-}
-```
-
-The response contains a `task` ID. Check it until it shows `"completed": true`:
-
-```
-GET _tasks/<task>
-```
-
-### Step 6: Check the counts
-
-```
-POST tmdb_sparse/_refresh
-GET tmdb/_count
-GET tmdb_sparse/_count
-```
-
-Both counts should match.
+The model ID is the `_id` of the hit. Wherever `<sparse_model_id>` appears below, use yours.
 
 ---
 
-## Part 2: Neural sparse search
+## Part 1: Neural sparse search
 
 ### Demo 1: What words did the model give Jaws?
 

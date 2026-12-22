@@ -1,6 +1,6 @@
 # Vector Search Experiment
 
-This guide follows the notebook `vector_search_experiment.ipynb`. Each step shows the request as you would run it in OpenSearch Dashboards Dev Tools.
+Run each request below in OpenSearch Dashboards Dev Tools.
 
 ## Learning objective
 
@@ -9,7 +9,8 @@ Compare vector search with keyword search, and explain how `k` and `size` affect
 ## Prerequisites
 
 - The cluster from the main README is running (`docker compose up`) and the `tmdb` index is loaded (`./index.sh`).
-- OpenSearch Dashboards Dev Tools is open at http://localhost:5601/app/dev_tools#/console. To use the notebook instead, install `opensearch-py`.
+- OpenSearch Dashboards Dev Tools is open at http://localhost:5601/app/dev_tools#/console.
+- Python with `opensearch-py` installed (`pip install opensearch-py`), to run `setup.py`.
 - The OpenSearch container can reach the internet. The model is downloaded from `artifacts.opensearch.org` the first time.
 
 The official `opensearchproject/opensearch` image already includes the **k-NN**, **ML Commons** and **Neural Search** plugins. To check:
@@ -30,91 +31,36 @@ You should see `opensearch-knn`, `opensearch-ml` and `opensearch-neural-search` 
 
 ---
 
-## Part 1: Load the embedding model
+## Setup
 
-Reference: https://docs.opensearch.org/latest/ml-commons-plugin/pretrained-models/
-
-### Step 1: Let ML models run on this node
-
-By default, OpenSearch only runs models on dedicated ML nodes. This cluster has one node, so allow models to run here and relax the memory checks for the small 512 MB heap.
+From the search experiments folder, run:
 
 ```
-PUT _cluster/settings
-{
-  "persistent": {
-    "plugins.ml_commons.only_run_on_ml_node": "false",
-    "plugins.ml_commons.model_access_control_enabled": "true",
-    "plugins.ml_commons.native_memory_threshold": "99",
-    "plugins.ml_commons.jvm_heap_memory_threshold": "100"
-  }
-}
+python setup.py vector
 ```
 
-### Step 2: Register and deploy the model
+It takes a few minutes and creates:
 
-Registering downloads the model, and deploying loads it into memory. Run this only once: running it again deploys another copy and uses up memory.
+- the ML cluster settings that let models run on this single node
+- the all-MiniLM-L6-v2 embedding model, registered and deployed
+- the `tmdb-embedding` ingest pipeline (joins title and overview, then embeds them)
+- the `tmdb_vector` index, with every movie from `tmdb` copied in and embedded
+- the `tmdb-neural` search pipeline, set as the default for `tmdb_vector`
 
-```
-POST _plugins/_ml/models/_register?deploy=true
-{
-  "name": "huggingface/sentence-transformers/all-MiniLM-L6-v2",
-  "version": "1.0.2",
-  "model_format": "TORCH_SCRIPT"
-}
-```
-
-The response contains a `task_id`. Check the task until `state` is `COMPLETED`:
+Check that every movie was copied. Both counts should match:
 
 ```
-GET _plugins/_ml/tasks/<task_id>
+GET tmdb/_count
+GET tmdb_vector/_count
 ```
-
-The completed task contains the `model_id`. Wherever `<model_id>` appears below, use yours.
-
-Registering finishes before deploying does. Check the model until `model_state` is `DEPLOYED`:
-
-```
-GET _plugins/_ml/models/<model_id>
-```
-
-### Step 3: Test the model
-
-Send one sentence to the model and check that it returns 384 numbers. Every movie will be turned into numbers like these.
-
-```
-POST _plugins/_ml/_predict/text_embedding/<model_id>
-{
-  "text_docs": ["A great white shark terrorizes a beach town."],
-  "return_number": true,
-  "target_response": ["sentence_embedding"]
-}
-```
-
-The vector is in `inference_results[0].output[0].data`.
 
 ---
 
-## Part 2: Ingest pipeline and vector index
+## Part 1: Look at the setup
 
-### Step 1: Create the ingest pipeline
+### Step 1: Run a movie through the ingest pipeline
 
-```
-PUT _ingest/pipeline/tmdb-embedding
-{
-  "description": "Embed title + overview",
-  "processors": [
-    { "set": { "field": "embedding_text", "value": "{{title}}. {{overview}}" } },
-    {
-      "text_embedding": {
-        "model_id": "<model_id>",
-        "field_map": { "embedding_text": "embedding" }
-      }
-    }
-  ]
-}
-```
-
-### Step 2: Test the pipeline with a sample document
+Run one movie through the pipeline. Check that it has a vector with 384 numbers.
 
 ```
 POST _ingest/pipeline/tmdb-embedding/_simulate
@@ -130,85 +76,25 @@ POST _ingest/pipeline/tmdb-embedding/_simulate
 }
 ```
 
-In the response, `docs[0].doc._source` should contain `embedding_text` (title and overview joined) and `embedding` (384 numbers).
+In the response, `docs[0].doc._source` contains `embedding_text` (title and overview joined) and `embedding` (384 numbers).
 
-### Step 3: Create the `tmdb_vector` index
-
-Create a new index with a `knn_vector` field to hold the 384 numbers. Use a new index instead of changing `tmdb`, so the keyword index stays untouched. `default_pipeline` sends every document written to this index through the embedding pipeline.
+### Step 2: Look at a stored movie
 
 ```
-PUT tmdb_vector
+GET tmdb_vector/_search?search_pipeline=_none
 {
-  "settings": {
-    "index": {
-      "knn": true,
-      "default_pipeline": "tmdb-embedding",
-      "number_of_shards": 1,
-      "number_of_replicas": 0
-    }
-  },
-  "mappings": {
-    "properties": {
-      "title":          { "type": "text", "analyzer": "english" },
-      "overview":       { "type": "text", "analyzer": "english" },
-      "tagline":        { "type": "text", "analyzer": "english" },
-      "cast":           { "type": "text" },
-      "directors":      { "type": "text" },
-      "genres":         { "type": "keyword" },
-      "release_date":   { "type": "date" },
-      "vote_average":   { "type": "float" },
-      "vote_count":     { "type": "integer" },
-      "embedding_text": { "type": "text", "index": false },
-      "embedding": {
-        "type": "knn_vector",
-        "dimension": 384,
-        "method": {
-          "name": "hnsw",
-          "engine": "faiss",
-          "space_type": "l2",
-          "parameters": { "m": 16, "ef_construction": 128 }
-        }
-      }
-    }
-  }
+  "size": 1,
+  "query": { "match": { "title": "jaws" } }
 }
 ```
-
-### Step 4: Reindex the movies into `tmdb_vector`
-
-Reindex to copy every movie from `tmdb` into `tmdb_vector`. Each movie passes through the pipeline on the way. Embedding 8,516 movies takes a few minutes, so it runs in the background.
-
-```
-POST _reindex?wait_for_completion=false
-{
-  "source": { "index": "tmdb", "size": 200 },
-  "dest":   { "index": "tmdb_vector" }
-}
-```
-
-The response contains a `task` ID. Check it until it shows `"completed": true`:
-
-```
-GET _tasks/<task>
-```
-
-### Step 5: Check the counts
-
-```
-POST tmdb_vector/_refresh
-GET tmdb/_count
-GET tmdb_vector/_count
-```
-
-Both counts should match.
 
 ---
 
-## Part 3: Vector search
+## Part 2: Vector search
 
 ### Step 1: Run a neural search
 
-A `neural` query embeds the query text with the same model and returns the `k` movies whose vectors are closest.
+A `neural` query embeds the query text with the same model and returns the `k` movies whose vectors are closest. The `tmdb-neural` search pipeline fills in the model ID.
 
 ```
 GET tmdb_vector/_search
@@ -219,7 +105,6 @@ GET tmdb_vector/_search
     "neural": {
       "embedding": {
         "query_text": "a giant fish attacks swimmers",
-        "model_id": "<model_id>",
         "k": 10
       }
     }
@@ -227,31 +112,7 @@ GET tmdb_vector/_search
 }
 ```
 
-### Step 2: Fill in the model ID automatically
-
-Create a search pipeline that adds the model ID to `neural` queries:
-
-```
-PUT _search/pipeline/tmdb-neural
-{
-  "request_processors": [
-    { "neural_query_enricher": { "default_model_id": "<model_id>" } }
-  ]
-}
-```
-
-Make it the default for every search on `tmdb_vector`:
-
-```
-PUT tmdb_vector/_settings
-{
-  "index.search.default_pipeline": "tmdb-neural"
-}
-```
-
-From now on, `neural` queries on `tmdb_vector` can leave out `model_id`.
-
-### Step 3: Change `k` and `size`
+### Step 2: Change `k` and `size`
 
 Repeat the search with `k: 3` and `size: 10`. Only 3 results come back, because a search can't return more results than it found.
 
@@ -273,7 +134,7 @@ GET tmdb_vector/_search
 
 ---
 
-## Part 4: Keyword search vs vector search
+## Part 3: Keyword search vs vector search
 
 Keyword search (BM25) scores movies by the words they share with the query. Vector search scores them by how close their embeddings are, which can surface related movies that use different words. It can also return results that look similar to the model but aren't relevant.
 
@@ -296,7 +157,7 @@ GET tmdb_vector/_search?search_pipeline=_none
 
 ### Step 2: Compare keyword and vector results
 
-Run the keyword search from Step 1 and the neural search from Part 3 with the same query text, side by side. Look for movies that appear in only one list, and consider why.
+Run the keyword search from Step 1 and the neural search from Part 2 with the same query text, side by side. Look for movies that appear in only one list, and consider why.
 
 Queries to try:
 
@@ -312,7 +173,23 @@ Queries to try:
 
 ## Clean up
 
-The hybrid, reranking and neural sparse experiments use the model and index from this experiment. Only clean up after finishing them. The original `tmdb` index is not touched.
+The hybrid and reranking experiments use the model and index from this experiment. Only clean up after finishing them. The original `tmdb` index is not touched.
+
+Find the model ID (the `_id` of the hit):
+
+```
+POST _plugins/_ml/models/_search
+{
+  "query": {
+    "bool": {
+      "must": [{ "term": { "name.keyword": "huggingface/sentence-transformers/all-MiniLM-L6-v2" } }],
+      "must_not": { "exists": { "field": "chunk_number" } }
+    }
+  }
+}
+```
+
+Then remove everything this experiment created:
 
 ```
 DELETE tmdb_vector

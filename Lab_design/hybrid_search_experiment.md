@@ -1,6 +1,6 @@
 # Hybrid Search Experiment
 
-This guide follows the notebook `hybrid_search_experiment.ipynb`. Each step shows the request as you would run it in OpenSearch Dashboards Dev Tools.
+Run each request below in OpenSearch Dashboards Dev Tools.
 
 ## Learning objective
 
@@ -8,8 +8,10 @@ Combine keyword and vector results in one query, and adjust the weights to chang
 
 ## Prerequisites
 
-- The vector search experiment (`vector_search_experiment.md`) is done. This experiment uses its all-MiniLM-L6-v2 model and `tmdb_vector` index.
-- OpenSearch Dashboards Dev Tools is open at http://localhost:5601/app/dev_tools#/console. To use the notebook instead, install `opensearch-py`.
+- The cluster from the main README is running (`docker compose up`) and the `tmdb` index is loaded (`./index.sh`).
+- OpenSearch Dashboards Dev Tools is open at http://localhost:5601/app/dev_tools#/console.
+- Python with `opensearch-py` installed (`pip install opensearch-py`), to run `setup.py`.
+- The vector search experiment (`vector_search_experiment.md`) is recommended first. It explains embeddings and the `tmdb_vector` index used here.
 
 ## Concepts
 
@@ -20,50 +22,25 @@ Combine keyword and vector results in one query, and adjust the weights to chang
 
 ---
 
-## Part 1: Setup
+## Setup
 
-### Step 1: Find the model ID
-
-```
-POST _plugins/_ml/models/_search
-{
-  "query": {
-    "bool": {
-      "must": [
-        { "term": { "model_state": "DEPLOYED" } },
-        { "term": { "name.keyword": "huggingface/sentence-transformers/all-MiniLM-L6-v2" } }
-      ],
-      "must_not": { "exists": { "field": "chunk_number" } }
-    }
-  }
-}
-```
-
-The model ID is the `_id` of the hit. Wherever `<model_id>` appears below, use yours.
-
-### Step 2: Create a hybrid search pipeline
-
-This pipeline rescales each query's scores to 0–1 (`min_max`), then blends them: 30% keyword and 70% vector. The weights follow the order of the queries in the `hybrid` query.
+From the search experiments folder, run:
 
 ```
-PUT _search/pipeline/tmdb-hybrid
-{
-  "request_processors": [
-    { "neural_query_enricher": { "default_model_id": "<model_id>" } }
-  ],
-  "phase_results_processors": [
-    {
-      "normalization-processor": {
-        "normalization": { "technique": "min_max" },
-        "combination": {
-          "technique": "arithmetic_mean",
-          "parameters": { "weights": [0.3, 0.7] }
-        }
-      }
-    }
-  ]
-}
+python setup.py hybrid
 ```
+
+It sets up everything for vector search (if it isn't already there), plus the `tmdb-hybrid` search pipeline.
+
+---
+
+## Part 1: Look at the hybrid search pipeline
+
+```
+GET _search/pipeline/tmdb-hybrid
+```
+
+The pipeline rescales each query's scores to 0–1 (`min_max`), then blends them: 30% keyword and 70% vector (`"weights": [0.3, 0.7]`). The weights follow the order of the queries in the `hybrid` query.
 
 ---
 
@@ -103,7 +80,7 @@ Run it again with `a giant fish attacks swimmers` in both places.
 ### Experiment ideas
 
 1. Run the queries you tested in the vector search experiment through hybrid search as well.
-2. Change the weights in the normalization processor, for example to `[0.7, 0.3]`, and see how the results change.
+2. Change the weights. Copy the pipeline from Part 1, change `"weights"` (for example to `[0.7, 0.3]`), and save it back with `PUT _search/pipeline/tmdb-hybrid`. Then rerun the hybrid query and see how the results change.
 
 ---
 
